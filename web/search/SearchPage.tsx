@@ -103,7 +103,7 @@ import {
     cellPad, cellPadTitle, titleStripH,
     chipDim, chipBtn, chipPrimary, chipWarn, chipScan, chipError, dangerBtn,
     selectorBtn, selectorBtnActive, checkboxInput,
-    durationInput, durationInputWrap, durationClearBtn, durationLabel,
+    filterBoundInput, durationInputWrap, durationClearBtn, durationLabel,
     fieldInput,
     gridTagChip,
     seriesCountBadge, cellActionBtn, reparseStatusPill, extractionErrorBadge, cellExpandBtn,
@@ -1217,7 +1217,7 @@ export class SearchPage extends preact.Component {
                                             r.select();
                                         }
                                     }}
-                                    className={durationInput}
+                                    className={filterBoundInput}
                                     type="number"
                                     min={String(lowest)}
                                     value={String(value)}
@@ -1234,13 +1234,13 @@ export class SearchPage extends preact.Component {
                             </div>;
                         };
                         return <>
-                            <div className={css.hbox(6).alignCenter}>
+                            <div className={css.hbox(6, 4).alignCenter.flexWrap("wrap")}>
                                 <span className={durationLabel}>{cap("Duration")}</span>
                                 {boundField({ id: "durationMin", label: "min", title: "Minimum length in minutes", value: durationMinMinutes.get(), seed: DURATION_DEFAULT_MIN, lowest: 0, set: setDurationMinMinutes })}
                                 <span className={durationLabel}>–</span>
                                 {boundField({ id: "durationMax", label: "max", title: "Maximum length in minutes", value: durationMaxMinutes.get(), seed: DURATION_DEFAULT_MAX, lowest: 0, set: setDurationMaxMinutes })}
                             </div>
-                            <div className={css.hbox(6).alignCenter}>
+                            <div className={css.hbox(6, 4).alignCenter.flexWrap("wrap")}>
                                 <span className={durationLabel}>{cap("Year")}</span>
                                 {boundField({ id: "yearStart", label: "start", title: "Earliest year, from the file name", value: yearStart.get(), seed: YEAR_DEFAULT_START, lowest: EARLIEST_FILE_YEAR, set: setYearStart })}
                                 <span className={durationLabel}>–</span>

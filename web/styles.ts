@@ -280,9 +280,8 @@ export const fieldInput = css.fillWidth.pad2(12, 8).fontSize(13).fontFamily("inh
 export const smallNumberField = css.paddingTop(3).paddingBottom(3).fontSize(11)
     .fontFamily("inherit").lineHeight("1.3").textAlign("center")
     .background("#1a1a1f").color("#e8e8ea").bord(1, "#3a3a42");
-// The duration filter's bounds. Extra right padding leaves room for the
-// trailing × clear button.
 export const durationInput = smallNumberField.width(56).paddingLeft(5).paddingRight(15) + RS.FieldDuration;
+export const filterBoundInput = smallNumberField.width(84).paddingLeft(5).paddingRight(15) + RS.FieldDuration;
 // Wraps an input + its trailing × so the button can sit inside the field's edge.
 export const durationInputWrap = css.position("relative").display("inline-flex")
     .alignItems("center");
