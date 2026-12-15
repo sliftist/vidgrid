@@ -14,6 +14,7 @@ import {
 } from "../appState";
 import { KEYFRAMES_VERSION } from "../MetadataExtractor";
 import { matchFilter } from "./matchFilter";
+import { yearFromFileName } from "./fileYear";
 import { getSeries, SeriesGroup, SeriesVideo } from "./series";
 import { lists as listsDb, listMemberships, getListsSync, getListMembersSync } from "../lists/lists";
 import { observable, runInAction } from "mobx";
@@ -82,11 +83,11 @@ export type Tile =
 // array that stays referentially stable until the data changes, so a changed
 // reference is exactly "the underlying data changed".
 
-export function search(config: { mode: DisplayMode; query: string; fsSpec: Float32Array | undefined; perFrame: boolean; sortOrder: SortOrder; sortReversed: boolean; shuffleSeed?: string; durationMinMinutes?: number; durationMaxMinutes?: number; filterErrors?: boolean; filterKeyframes?: boolean; filterFaces?: boolean; filterInvert?: boolean }): SearchResult {
+export function search(config: { mode: DisplayMode; query: string; fsSpec: Float32Array | undefined; perFrame: boolean; sortOrder: SortOrder; sortReversed: boolean; shuffleSeed?: string; durationMinMinutes?: number; durationMaxMinutes?: number; yearStart?: number; yearEnd?: number; filterErrors?: boolean; filterKeyframes?: boolean; filterFaces?: boolean; filterInvert?: boolean }): SearchResult {
     // Face search has its own intrinsic order (closest first); the user's sort
     // controls only apply to the filtered (library-browsing) path.
     if (config.fsSpec) return faceSearch(config.fsSpec, config.query, config.perFrame);
-    return filteredSearch({ mode: config.mode, query: config.query, sortOrder: config.sortOrder, sortReversed: config.sortReversed, shuffleSeed: config.shuffleSeed, durationMinMinutes: config.durationMinMinutes, durationMaxMinutes: config.durationMaxMinutes, filterErrors: config.filterErrors, filterKeyframes: config.filterKeyframes, filterFaces: config.filterFaces, filterInvert: config.filterInvert });
+    return filteredSearch({ mode: config.mode, query: config.query, sortOrder: config.sortOrder, sortReversed: config.sortReversed, shuffleSeed: config.shuffleSeed, durationMinMinutes: config.durationMinMinutes, durationMaxMinutes: config.durationMaxMinutes, yearStart: config.yearStart, yearEnd: config.yearEnd, filterErrors: config.filterErrors, filterKeyframes: config.filterKeyframes, filterFaces: config.filterFaces, filterInvert: config.filterInvert });
 }
 
 // Deterministic 32-bit string hash (FNV-1a). Used by "shuffle" sort: a tile's
@@ -382,6 +383,8 @@ let filteredCache: {
     shuffleSeed: string;
     durationMin: number | undefined;
     durationMax: number | undefined;
+    yearStart: number | undefined;
+    yearEnd: number | undefined;
     filterErrors: boolean;
     filterKeyframes: boolean;
     filterFaces: boolean;
@@ -403,8 +406,8 @@ let filteredCache: {
     result: SearchResult;
 } | undefined;
 
-function filteredSearch(config: { mode: DisplayMode; query: string; sortOrder: SortOrder; sortReversed: boolean; shuffleSeed?: string; durationMinMinutes?: number; durationMaxMinutes?: number; filterErrors?: boolean; filterKeyframes?: boolean; filterFaces?: boolean; filterInvert?: boolean }): SearchResult {
-    const { mode, query, sortOrder, sortReversed } = config;
+function filteredSearch(config: { mode: DisplayMode; query: string; sortOrder: SortOrder; sortReversed: boolean; shuffleSeed?: string; durationMinMinutes?: number; durationMaxMinutes?: number; yearStart?: number; yearEnd?: number; filterErrors?: boolean; filterKeyframes?: boolean; filterFaces?: boolean; filterInvert?: boolean }): SearchResult {
+    const { mode, query, sortOrder, sortReversed, yearStart, yearEnd } = config;
     // Only meaningful for "shuffle"; for any other order the value is ignored
     // (and doesn't affect the cache key, so toggling sorts stays cache-friendly).
     const shuffleSeed = sortOrder === "shuffle" ? (config.shuffleSeed ?? "") : "";
@@ -455,6 +458,8 @@ function filteredSearch(config: { mode: DisplayMode; query: string; sortOrder: S
             cached.shuffleSeed !== shuffleSeed ? "shuffleSeed" :
             cached.durationMin !== durationMin ? "durationMin" :
             cached.durationMax !== durationMax ? "durationMax" :
+            cached.yearStart !== yearStart ? "yearStart" :
+            cached.yearEnd !== yearEnd ? "yearEnd" :
             cached.filterErrors !== filterErrors ? "filterErrors" :
             cached.filterKeyframes !== filterKeyframes ? "filterKeyframes" :
             cached.filterFaces !== filterFaces ? "filterFaces" :
@@ -564,6 +569,16 @@ function filteredSearch(config: { mode: DisplayMode; query: string; sortOrder: S
             if (d <= 0) return false;
             if (minSec !== undefined && d < minSec) return false;
             if (maxSec !== undefined && d > maxSec) return false;
+            return true;
+        });
+    }
+    if (yearStart !== undefined || yearEnd !== undefined) {
+        const latestYear = new Date().getFullYear();
+        candidateKeys = candidateKeys.filter(key => {
+            const year = yearFromFileName(nameByKey.get(key) || "", latestYear);
+            if (year === undefined) return false;
+            if (yearStart !== undefined && year < yearStart) return false;
+            if (yearEnd !== undefined && year > yearEnd) return false;
             return true;
         });
     }
@@ -703,7 +718,7 @@ function filteredSearch(config: { mode: DisplayMode; query: string; sortOrder: S
     const sortValues: SortValue[] = tiles.map(t => ({ name: t.sortName, modified: t.sortMod, duration: t.sortDur, watched: t.sortWatched, list: t.group !== UNGROUPED ? matchedLists[t.group].name : undefined }));
     const result: SearchResult = { keys, seriesMap, totalFiles, sortValues, flatKeys, loading: !load.ok };
     filteredCache = load.ok
-        ? { mode, query, showFaces: sf, sortOrder, sortReversed, shuffleSeed, durationMin, durationMax, filterErrors, filterKeyframes, filterFaces, filterInvert, seriesMin, nameCol, pathCol, modCol, durationCol, watchedAt, charCountCol, errorCol, keyframeVersionCol, listNameCol, listOrderCol, listPinnedCol, membershipCol, membershipAddedCol, result }
+        ? { mode, query, showFaces: sf, sortOrder, sortReversed, shuffleSeed, durationMin, durationMax, yearStart, yearEnd, filterErrors, filterKeyframes, filterFaces, filterInvert, seriesMin, nameCol, pathCol, modCol, durationCol, watchedAt, charCountCol, errorCol, keyframeVersionCol, listNameCol, listOrderCol, listPinnedCol, membershipCol, membershipAddedCol, result }
         : undefined;
     lastUncachedSearchMs = performance.now() - t0;
     if (lastUncachedSearchMs > SEARCH_LOG_MIN_MS) console.log(`[search] filtered core: ${keys.length} keys in ${lastUncachedSearchMs.toFixed(2)}ms${load.ok ? "" : " (data still loading — not cached)"}`);

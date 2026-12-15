@@ -35,6 +35,10 @@ import {
     setDurationMinMinutes,
     durationMaxMinutes,
     setDurationMaxMinutes,
+    yearStart,
+    setYearStart,
+    yearEnd,
+    setYearEnd,
     filterErrors,
     setFilterErrors,
     filterKeyframes,
@@ -148,6 +152,7 @@ import {
 import { SearchKey, Tile, search, rehydrate, hydrateKey, getLastUncachedSearchMs, faceSearchProgress, faceSearchStale, refreshFaceSearch } from "./searchPipeline";
 import { GridScrollbar, buildScrollLabels, buildListSegments, ScrollLabel, ScrollSegment } from "./GridScrollbar";
 import { VirtualGrid } from "./VirtualGrid";
+import { EARLIEST_FILE_YEAR, usableYearBound } from "./fileYear";
 
 // Hides the grid's native scrollbar (both engines) while the custom one is
 // shown. Only mounted on the non-list paths, so list mode keeps its native bar.
@@ -157,6 +162,7 @@ const HIDE_NATIVE_SCROLLBAR_CSS = `[data-grid-scroll]{scrollbar-width:none;}[dat
 // retype, so they're just sensible starting points, not meaningful defaults.
 const DURATION_DEFAULT_MIN = 5;
 const DURATION_DEFAULT_MAX = 60;
+const YEAR_DEFAULT_START = 2000;
 
 // One titled, spaced group of sidebar controls. The title is deliberately
 // faint; spacing (not borders) is what separates sections.
@@ -208,6 +214,14 @@ function activeSearchFilterChips(): preact.JSX.Element[] {
         const label = dMin !== undefined && dMax !== undefined ? `${dMin}–${dMax} min`
             : dMin !== undefined ? `≥ ${dMin} min` : `≤ ${dMax} min`;
         push("dur", label, chipDim);
+    }
+
+    const yStart = usableYearBound(yearStart.get());
+    const yEnd = usableYearBound(yearEnd.get());
+    if (yStart !== undefined || yEnd !== undefined) {
+        const label = yStart !== undefined && yEnd !== undefined ? `${yStart}–${yEnd}`
+            : yStart !== undefined ? `≥ ${yStart}` : `≤ ${yEnd}`;
+        push("year", label, chipDim);
     }
 
     const inv = filterInvert.get();
@@ -262,11 +276,7 @@ export class SearchPage extends preact.Component {
     private observer: IntersectionObserver | undefined;
     private sentinel: HTMLDivElement | null = null;
     private searchInput: HTMLInputElement | null = null;
-    // When a duration bound switches from blank (a "+min"/"+max" button) to an
-    // input, this names which one to auto-focus+select. The input's ref callback
-    // fires on mount, sees the match, and focuses — preact has no built-in
-    // "focus on appear", so we drive it manually.
-    private pendingDurationFocus: "min" | "max" | null = null;
+    private pendingBoundFocus: string | undefined;
     // Cached during render() so the Enter keyboard handler can look up
     // a series by its data-cell-key prefix without re-running getSeries.
     private lastSeriesMap: Map<string, SeriesGroup> | undefined;
@@ -687,7 +697,7 @@ export class SearchPage extends preact.Component {
         // cached on its own inputs). Drilling into a series replaces the keys
         // with that series' members — search() still ran so we have its
         // seriesMap to resolve the drilled group.
-        const { keys: searchedKeys, seriesMap, totalFiles, sortValues, flatKeys: searchedFlatKeys, loading: searchLoading } = search({ mode, query: q, fsSpec, perFrame: perFrameSearch.get(), sortOrder: sortOrder.get(), sortReversed: sortReversed.get(), shuffleSeed: shuffleSeed.get(), durationMinMinutes: durationMinMinutes.get(), durationMaxMinutes: durationMaxMinutes.get(), filterErrors: filterErrors.get(), filterKeyframes: filterKeyframes.get(), filterFaces: filterFaces.get(), filterInvert: filterInvert.get() });
+        const { keys: searchedKeys, seriesMap, totalFiles, sortValues, flatKeys: searchedFlatKeys, loading: searchLoading } = search({ mode, query: q, fsSpec, perFrame: perFrameSearch.get(), sortOrder: sortOrder.get(), sortReversed: sortReversed.get(), shuffleSeed: shuffleSeed.get(), durationMinMinutes: durationMinMinutes.get(), durationMaxMinutes: durationMaxMinutes.get(), yearStart: usableYearBound(yearStart.get()), yearEnd: usableYearBound(yearEnd.get()), filterErrors: filterErrors.get(), filterKeyframes: filterKeyframes.get(), filterFaces: filterFaces.get(), filterInvert: filterInvert.get() });
         this.lastSeriesMap = seriesMap;
         const drilledPath = seriesPath.value;
         const drilledGroup = drilledPath ? seriesMap.get(drilledPath) : undefined;
@@ -1178,10 +1188,8 @@ export class SearchPage extends preact.Component {
                         onInput={(e: Event) => setShuffleSeed((e.currentTarget as HTMLInputElement).value)}
                     />}
                     </SidebarSection>}
-                    <SidebarSection title="Duration">
+                    <SidebarSection title="Filter">
                     {(() => {
-                        const dMin = durationMinMinutes.get();
-                        const dMax = durationMaxMinutes.get();
                         const parse = (raw: string): number | undefined => {
                             const t = raw.trim();
                             if (t === "") return undefined;
@@ -1189,47 +1197,57 @@ export class SearchPage extends preact.Component {
                             if (!Number.isFinite(n) || n < 0) return undefined;
                             return n;
                         };
-                        // Each bound is a "+min"/"+max" button while blank, or a
-                        // number input with a trailing × clear while set. Pressing
-                        // the add button seeds a default, then focuses+selects the
-                        // freshly mounted input (via pendingDurationFocus).
-                        const boundField = (which: "min" | "max", value: number | undefined, set: (v: number | undefined) => void) => {
+                        const boundField = (config: { id: string; label: string; title: string; value: number | undefined; seed: number; lowest: number; set: (v: number | undefined) => void }) => {
+                            const { id, label, title, value, seed, lowest, set } = config;
                             if (value === undefined) {
                                 return <button
                                     className={chipBtn}
-                                    title={which === "min" ? "Set a minimum length" : "Set a maximum length"}
-                                    onMouseDown={buttonDown(() => { playSound("toggle"); this.pendingDurationFocus = which; set(which === "min" ? DURATION_DEFAULT_MIN : DURATION_DEFAULT_MAX); })}
+                                    title={title}
+                                    onMouseDown={buttonDown(() => { playSound("toggle"); this.pendingBoundFocus = id; set(seed); })}
                                 >
-                                    +{which}
+                                    +{label}
                                 </button>;
                             }
                             return <div className={durationInputWrap}>
                                 <input
-                                    ref={r => { if (r && this.pendingDurationFocus === which) { this.pendingDurationFocus = null; r.focus(); r.select(); } }}
+                                    ref={r => {
+                                        if (r && this.pendingBoundFocus === id) {
+                                            this.pendingBoundFocus = undefined;
+                                            r.focus();
+                                            r.select();
+                                        }
+                                    }}
                                     className={durationInput}
                                     type="number"
-                                    min="0"
+                                    min={String(lowest)}
                                     value={String(value)}
-                                    title={which === "min" ? "Minimum length in minutes" : "Maximum length in minutes"}
+                                    title={title}
                                     onInput={(e: Event) => set(parse((e.currentTarget as HTMLInputElement).value))}
                                 />
                                 <button
                                     className={durationClearBtn}
-                                    title={`Clear ${which}`}
+                                    title={`Clear ${label}`}
                                     onMouseDown={buttonDown(() => { playSound("toggle"); set(undefined); })}
                                 >
                                     ×
                                 </button>
                             </div>;
                         };
-                        return <div className={css.hbox(6).alignCenter}>
-                            {boundField("min", dMin, setDurationMinMinutes)}
-                            <span className={durationLabel}>–</span>
-                            {boundField("max", dMax, setDurationMaxMinutes)}
-                        </div>;
+                        return <>
+                            <div className={css.hbox(6).alignCenter}>
+                                <span className={durationLabel}>{cap("Duration")}</span>
+                                {boundField({ id: "durationMin", label: "min", title: "Minimum length in minutes", value: durationMinMinutes.get(), seed: DURATION_DEFAULT_MIN, lowest: 0, set: setDurationMinMinutes })}
+                                <span className={durationLabel}>–</span>
+                                {boundField({ id: "durationMax", label: "max", title: "Maximum length in minutes", value: durationMaxMinutes.get(), seed: DURATION_DEFAULT_MAX, lowest: 0, set: setDurationMaxMinutes })}
+                            </div>
+                            <div className={css.hbox(6).alignCenter}>
+                                <span className={durationLabel}>{cap("Year")}</span>
+                                {boundField({ id: "yearStart", label: "start", title: "Earliest year, from the file name", value: yearStart.get(), seed: YEAR_DEFAULT_START, lowest: EARLIEST_FILE_YEAR, set: setYearStart })}
+                                <span className={durationLabel}>–</span>
+                                {boundField({ id: "yearEnd", label: "end", title: "Latest year, from the file name", value: yearEnd.get(), seed: new Date().getFullYear(), lowest: EARLIEST_FILE_YEAR, set: setYearEnd })}
+                            </div>
+                        </>;
                     })()}
-                    </SidebarSection>
-                    <SidebarSection title="Filter">
                     <div className={css.hbox(SIDEBAR_SECTION_INNER_GAP).alignCenter.flexWrap("wrap")}>
                         <label className={chipBtn + css.hbox(6).alignCenter}
                             title="Filter to files with an extraction error (or without one, when Invert is on)."
@@ -1264,12 +1282,9 @@ export class SearchPage extends preact.Component {
                             />
                             {cap("Faces")}
                         </label>
-                        {/* Invert is a mode that flips every active filter above,
-                          * not its own attribute filter — rendered as a distinct
-                          * toggle chip rather than another checkbox. */}
                         <button
                             className={(filterInvert.get() ? chipPrimary : chipDim) + css.hbox(6).alignCenter}
-                            title="Invert every active filter — match files that LACK the selected attribute(s) instead."
+                            title="Invert Errors, Keyframes and Faces — match files that LACK the selected attribute(s) instead."
                             onMouseDown={buttonDown(() => { playSound("toggle"); setFilterInvert(!filterInvert.get()); })}
                         >
                             ⇄ {cap("Invert")}

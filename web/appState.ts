@@ -1396,6 +1396,19 @@ export function setDurationMaxMinutes(v: number | undefined): void {
     runInAction(() => durationMaxMinutes.set(v));
 }
 
+const YEAR_START_KEY = "vidgrid.yearStart";
+const YEAR_END_KEY = "vidgrid.yearEnd";
+export const yearStart = observable.box<number | undefined>(readDurationBound(YEAR_START_KEY, undefined));
+export const yearEnd = observable.box<number | undefined>(readDurationBound(YEAR_END_KEY, undefined));
+export function setYearStart(v: number | undefined): void {
+    writeDurationBound(YEAR_START_KEY, v);
+    runInAction(() => yearStart.set(v));
+}
+export function setYearEnd(v: number | undefined): void {
+    writeDurationBound(YEAR_END_KEY, v);
+    runInAction(() => yearEnd.set(v));
+}
+
 // Attribute filters — each, when on, restricts the grid to files that HAVE
 // the named attribute: a non-empty extractionError ("Errors"), an extracted
 // keyframe strip ("Keyframes"), or at least one detected face ("Faces").
