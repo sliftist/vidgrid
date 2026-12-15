@@ -146,23 +146,20 @@ import {
     cap, activateSeries, lastPlayedInSeries, seriesDisplayThumbKey,
     installMouseTracker, isEditableFocused,
     pickNextKey, pickTabKey, scrollKeyIntoView, forwardWheelToGrid,
-    readAllCellRects, cellsInSameRow, ROW_Y_TOLERANCE,
+    readAllCellRects, cellsInSameRow, closestByLeft, ROW_Y_TOLERANCE,
     SIZES,
 } from "./gridShared";
 import { SearchKey, Tile, search, rehydrate, hydrateKey, getLastUncachedSearchMs, faceSearchProgress, faceSearchStale, refreshFaceSearch } from "./searchPipeline";
 import { GridScrollbar, buildScrollLabels, buildListSegments, ScrollLabel, ScrollSegment } from "./GridScrollbar";
 import { VirtualGrid } from "./VirtualGrid";
 import { EARLIEST_FILE_YEAR, usableYearBound } from "./fileYear";
+import { GridRow, firstFullRow, pageTargetRow, readGridRows, uniformRows } from "./gridPaging";
 
 // Hides the grid's native scrollbar (both engines) while the custom one is
 // shown. Only mounted on the non-list paths, so list mode keeps its native bar.
 const HIDE_NATIVE_SCROLLBAR_CSS = `[data-grid-scroll]{scrollbar-width:none;}[data-grid-scroll]::-webkit-scrollbar{width:0;height:0;}`;
 
-// Seed values when the user adds a duration bound — immediately selected for
-// retype, so they're just sensible starting points, not meaningful defaults.
-const DURATION_DEFAULT_MIN = 5;
-const DURATION_DEFAULT_MAX = 60;
-const YEAR_DEFAULT_START = 2000;
+const RESULT_COUNT_WIDTH = 120;
 
 // One titled, spaced group of sidebar controls. The title is deliberately
 // faint; spacing (not borders) is what separates sections.
@@ -276,7 +273,6 @@ export class SearchPage extends preact.Component {
     private observer: IntersectionObserver | undefined;
     private sentinel: HTMLDivElement | null = null;
     private searchInput: HTMLInputElement | null = null;
-    private pendingBoundFocus: string | undefined;
     // Cached during render() so the Enter keyboard handler can look up
     // a series by its data-cell-key prefix without re-running getSeries.
     private lastSeriesMap: Map<string, SeriesGroup> | undefined;
@@ -286,6 +282,7 @@ export class SearchPage extends preact.Component {
     // True when the last render used the windowed VirtualGrid (uniform layout):
     // jumps then resolve to an exact scrollTop instead of growing a window.
     private lastUniform = false;
+    private lastCols = 1;
 
     // The data-cell-key a given index renders with: a series tile carries
     // "s:"+parentPath, everything else its raw key.
@@ -333,6 +330,48 @@ export class SearchPage extends preact.Component {
         }
         this.scrollIndexToTop(index);
     };
+
+    private pageGrid = async (down: boolean) => {
+        const container = document.querySelector("[data-grid-scroll]") as HTMLElement | null;
+        if (!container) return;
+        if (down) await this.ensurePageBelowLoaded(container);
+        const rows = this.lastUniform
+            ? uniformRows(this.lastKeys.length, this.lastCols, SIZES[gridSize.get()].slotH, GRID_GAP)
+            : readGridRows(container);
+        const target = pageTargetRow(rows, container.scrollTop, container.clientHeight, down);
+        if (target === undefined) return;
+        const rowDelta = target - firstFullRow(rows, container.scrollTop);
+        container.scrollTop = rows[target].top;
+        this.moveSelectionByRows(rows, rowDelta, target);
+    };
+
+    private ensurePageBelowLoaded = async (container: HTMLElement) => {
+        if (this.lastUniform || this.synced.displayLimit >= this.lastKeys.length) return;
+        const below = container.scrollHeight - container.scrollTop - container.clientHeight;
+        if (below >= container.clientHeight) return;
+        runInAction(() => { this.synced.displayLimit += resultPageSize.get(); });
+        await new Promise(r => requestAnimationFrame(() => r(undefined)));
+    };
+
+    private moveSelectionByRows(rows: GridRow[], rowDelta: number, fallbackRow: number) {
+        const selected = keyboardHoveredKey.get();
+        if (selected === undefined) return;
+        let next: string | undefined;
+        const selectedIndex = this.lastUniform ? this.lastKeys.findIndex((_, i) => this.cellKeyForIndex(i) === selected) : -1;
+        const selectedRow = this.lastUniform
+            ? (selectedIndex < 0 ? -1 : Math.floor(selectedIndex / this.lastCols))
+            : rows.findIndex(r => r.cells.some(c => c.key === selected));
+        const nextRow = selectedRow < 0 ? fallbackRow : Math.max(0, Math.min(rows.length - 1, selectedRow + rowDelta));
+        if (this.lastUniform) {
+            const col = selectedIndex < 0 ? 0 : selectedIndex % this.lastCols;
+            next = this.cellKeyForIndex(Math.min(this.lastKeys.length - 1, nextRow * this.lastCols + col));
+        } else {
+            const left = rows[selectedRow]?.cells.find(c => c.key === selected)?.rect.left ?? 0;
+            next = closestByLeft(rows[nextRow].cells, left);
+        }
+        if (next === undefined) return;
+        runInAction(() => keyboardHoveredKey.set(next));
+    }
 
     componentDidMount() {
         // Install once: document-level mousemove tracker that drives
@@ -482,6 +521,7 @@ export class SearchPage extends preact.Component {
         // then Enter on the highlighted result". Handle it before the
         // editable guard so it fires from inside the input too.
         if (e.key === "Tab") {
+            if (isEditableFocused() && document.activeElement !== this.searchInput) return;
             e.preventDefault();
             // Drop focus off the search input so subsequent keystrokes
             // (Enter, arrows) route through the document handler instead
@@ -506,6 +546,14 @@ export class SearchPage extends preact.Component {
                 const delta = container.clientHeight * 0.85;
                 container.scrollTop += e.key === "ChannelDown" ? delta : -delta;
             }
+            return;
+        }
+        if (e.key === "PageUp" || e.key === "PageDown") {
+            if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+            if (isEditableFocused() && !(document.activeElement instanceof HTMLInputElement)) return;
+            if (document.querySelector("[data-modal]")) return;
+            e.preventDefault();
+            await this.pageGrid(e.key === "PageDown");
             return;
         }
         // No video to toggle in search mode, so play/pause focuses the search
@@ -788,6 +836,7 @@ export class SearchPage extends preact.Component {
             const used = gridCols * gridCellW + (gridCols - 1) * GRID_GAP;
             scrollbarW = GRID_SCROLLBAR_W + Math.max(0, avail - used);
         }
+        this.lastCols = gridCols;
 
         // One rendered cell of the uniform grid, hydrated on demand.
         const renderUniformCell = (index: number) => {
@@ -1197,54 +1246,40 @@ export class SearchPage extends preact.Component {
                             if (!Number.isFinite(n) || n < 0) return undefined;
                             return n;
                         };
-                        const boundField = (config: { id: string; label: string; title: string; value: number | undefined; seed: number; lowest: number; set: (v: number | undefined) => void }) => {
-                            const { id, label, title, value, seed, lowest, set } = config;
-                            if (value === undefined) {
-                                return <button
-                                    className={chipBtn}
-                                    title={title}
-                                    onMouseDown={buttonDown(() => { playSound("toggle"); this.pendingBoundFocus = id; set(seed); })}
-                                >
-                                    +{label}
-                                </button>;
-                            }
+                        const boundField = (config: { label: string; title: string; value: number | undefined; lowest: number; set: (v: number | undefined) => void }) => {
+                            const { label, title, value, lowest, set } = config;
                             return <div className={durationInputWrap}>
                                 <input
-                                    ref={r => {
-                                        if (r && this.pendingBoundFocus === id) {
-                                            this.pendingBoundFocus = undefined;
-                                            r.focus();
-                                            r.select();
-                                        }
-                                    }}
                                     className={filterBoundInput}
                                     type="number"
                                     min={String(lowest)}
-                                    value={String(value)}
+                                    value={value === undefined ? "" : String(value)}
+                                    placeholder={label}
                                     title={title}
                                     onInput={(e: Event) => set(parse((e.currentTarget as HTMLInputElement).value))}
                                 />
-                                <button
+                                {value !== undefined && <button
                                     className={durationClearBtn}
+                                    tabIndex={-1}
                                     title={`Clear ${label}`}
                                     onMouseDown={buttonDown(() => { playSound("toggle"); set(undefined); })}
                                 >
                                     ×
-                                </button>
+                                </button>}
                             </div>;
                         };
                         return <>
                             <div className={css.hbox(6, 4).alignCenter.flexWrap("wrap")}>
                                 <span className={durationLabel}>{cap("Duration")}</span>
-                                {boundField({ id: "durationMin", label: "min", title: "Minimum length in minutes", value: durationMinMinutes.get(), seed: DURATION_DEFAULT_MIN, lowest: 0, set: setDurationMinMinutes })}
+                                {boundField({ label: "min", title: "Minimum length in minutes", value: durationMinMinutes.get(), lowest: 0, set: setDurationMinMinutes })}
                                 <span className={durationLabel}>–</span>
-                                {boundField({ id: "durationMax", label: "max", title: "Maximum length in minutes", value: durationMaxMinutes.get(), seed: DURATION_DEFAULT_MAX, lowest: 0, set: setDurationMaxMinutes })}
+                                {boundField({ label: "max", title: "Maximum length in minutes", value: durationMaxMinutes.get(), lowest: 0, set: setDurationMaxMinutes })}
                             </div>
                             <div className={css.hbox(6, 4).alignCenter.flexWrap("wrap")}>
                                 <span className={durationLabel}>{cap("Year")}</span>
-                                {boundField({ id: "yearStart", label: "start", title: "Earliest year, from the file name", value: yearStart.get(), seed: YEAR_DEFAULT_START, lowest: EARLIEST_FILE_YEAR, set: setYearStart })}
+                                {boundField({ label: "start", title: "Earliest year, from the file name", value: yearStart.get(), lowest: EARLIEST_FILE_YEAR, set: setYearStart })}
                                 <span className={durationLabel}>–</span>
-                                {boundField({ id: "yearEnd", label: "end", title: "Latest year, from the file name", value: yearEnd.get(), seed: new Date().getFullYear(), lowest: EARLIEST_FILE_YEAR, set: setYearEnd })}
+                                {boundField({ label: "end", title: "Latest year, from the file name", value: yearEnd.get(), lowest: EARLIEST_FILE_YEAR, set: setYearEnd })}
                             </div>
                         </>;
                     })()}
@@ -1395,6 +1430,14 @@ export class SearchPage extends preact.Component {
                     <div className={css.relative.fillWidth.hbox(4).alignCenter.paddingLeft(6).paddingRight(4)
                         .bord(1, fsSpec ? "hsl(50, 60%, 45%)" : "hsl(0, 0%, 25%)")
                         .hsl(0, 0, 12) + RS.SearchInput}>
+                        <div
+                            className={css.width(RESULT_COUNT_WIDTH).flexShrink0.fontSize(11).textAlign("center")
+                                .whiteSpace("nowrap").overflowHidden.color("hsl(0, 0%, 65%)")
+                                .raw("fontVariantNumeric" as never, "tabular-nums") + RS.Muted}
+                            title="Videos matching the search and filters, out of the whole library"
+                        >
+                            {flatKeys.length.toLocaleString()} / {totalFiles.toLocaleString()}
+                        </div>
                         {activeSearchFilterChips()}
                         <input
                             ref={r => { this.searchInput = r; }}
