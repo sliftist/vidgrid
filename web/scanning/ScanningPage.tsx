@@ -28,6 +28,7 @@ import { openVideoInfo } from "../modals/VideoInfoModal";
 import { openSettings } from "../modals/SettingsModal";
 import { openIgnoredFolders, ignoredFolderPathsSync } from "../modals/IgnoredFoldersModal";
 import { cap } from "../search/gridShared";
+import { matchFilter } from "../search/matchFilter";
 import { buttonDown, actionBtn, primaryBtn, dangerBtn, chipBtn, chipDim, cellActionBtn, cellActionBtnWarn, cellActionBtnDanger, fieldInput, checkboxInput, sidebarSectionTitle } from "../styles";
 import { RS } from "../restyle/classNames";
 import { playSound } from "../sounds";
@@ -56,7 +57,9 @@ export class ScanningPage extends preact.Component {
     }
 
     render() {
-        const q = scanSearch.value.trim().toLowerCase();
+        const rawSearch = scanSearch.value;
+        const q = rawSearch.trim();
+        const searchFilter = { value: rawSearch };
         const limit = this.limit.get();
 
         const onlyUnscanned = scanOnlyUnscanned.value;
@@ -134,24 +137,17 @@ export class ScanningPage extends preact.Component {
             const mErr = metaErr.get(key) || undefined;
             const kErr = kfErr.get(key) || undefined;
             const fErr = facesErr.get(key) || undefined;
-            const isBlacklisted = blacklisted.get(key) === true;
-            // "Unscanned" = not done with every currently-enabled phase (a
-            // blacklisted file is done — we're never scanning it again).
+            const isBlacklisted = Boolean(blacklisted.get(key));
             const isUnscanned = !isBlacklisted && (!metaDone || (kfEnabled && kfAllowed && !kfDone) || (facesEnabled && !facesDone));
             if (onlyUnscanned && !isUnscanned) continue;
-            // Search matches name, path, the actual error messages, and status
-            // words — so typing "error"/"blacklisted"/"pending" finds those files.
             if (q) {
                 const hay = [
                     name, key, mErr, kErr, fErr,
                     (mErr || kErr || fErr) ? "error" : "",
-                    // A blacklisted file is one the scanner is skipping — either the
-                    // wall-clock cap timed it out or the user hit Skip Scan. All three
-                    // words are aliases here so any of them matches the row.
                     isBlacklisted ? "blacklisted skipped skip timed out timeout" : "",
                     isUnscanned ? "pending unscanned" : "scanned done",
-                ].join(" ").toLowerCase();
-                if (!hay.includes(q)) continue;
+                ].join(" ");
+                if (!matchFilter(searchFilter, hay)) continue;
             }
             rows.push({
                 key, name, blacklisted: isBlacklisted,

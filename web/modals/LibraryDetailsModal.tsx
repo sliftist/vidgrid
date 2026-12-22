@@ -6,6 +6,7 @@ import { files } from "../appState";
 import { modalParam } from "../router";
 import { playSound } from "../sounds";
 import { cap } from "../search/gridShared";
+import { matchFilter } from "../search/matchFilter";
 import { formatBytes } from "../scan/thumbnails";
 import { actionBtn, buttonDown, fieldInput, settingsPanelPad } from "../styles";
 import { RS } from "../restyle/classNames";
@@ -206,9 +207,11 @@ export class LibraryDetailsModal extends preact.Component {
     render() {
         if (modalParam.get() !== MODAL_KEY) return null;
         const summary = this.summary.get();
-        const q = search.get().trim().toLowerCase();
+        const rawSearch = search.get();
+        const q = rawSearch.trim();
+        const searchFilter = { value: rawSearch };
         const shownLimit = limit.get();
-        const matching = q ? summary.files.filter(file => file.searchText.includes(q)) : summary.files;
+        const matching = q ? summary.files.filter(file => matchFilter(searchFilter, file.searchText)) : summary.files;
         const shown = matching.slice(0, shownLimit);
         let matchingBytes = 0;
         for (const file of matching) matchingBytes += file.size ?? 0;

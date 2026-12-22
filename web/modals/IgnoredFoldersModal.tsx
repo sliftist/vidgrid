@@ -16,6 +16,7 @@ import { files, ignoredFolders, ignoreFolder, unignoreFolder } from "../appState
 import { modalParam } from "../router";
 import { playSound } from "../sounds";
 import { cap } from "../search/gridShared";
+import { matchFilter } from "../search/matchFilter";
 import {
     actionBtn, buttonDown, cellActionBtn, cellActionBtnWarn, chipBtn, chipDim,
     fieldInput, settingsPanelPad,
@@ -91,11 +92,13 @@ export class IgnoredFoldersModal extends preact.Component {
 
     render() {
         if (modalParam.get() !== MODAL_KEY) return null;
-        const q = search.get().trim().toLowerCase();
+        const rawSearch = search.get();
+        const q = rawSearch.trim();
+        const searchFilter = { value: rawSearch };
         const ignoredSet = new Set(ignoredFolderPathsSync());
         const ignoredList = [...ignoredSet].sort();
         const folders = this.allFolders.get()
-            .filter(f => !q || f.path.toLowerCase().includes(q));
+            .filter(f => !q || matchFilter(searchFilter, f.path));
 
         return <div
             data-modal="1"

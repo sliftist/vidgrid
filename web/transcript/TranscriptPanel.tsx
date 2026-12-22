@@ -6,6 +6,7 @@ import { Input } from "sliftutils/render-utils/Input";
 import { formatTime } from "socket-function/src/formatting/format";
 import { transcripts } from "../appState";
 import { fieldInput, buttonDown } from "../styles";
+import { matchFilter } from "../search/matchFilter";
 import { RS } from "../restyle/classNames";
 import { decodeTranscript, groupTranscriptLines, TranscriptLine } from "./transcriptFormat";
 
@@ -85,8 +86,10 @@ export class TranscriptPanel extends preact.Component<{
                 <div className={css.fontSize(11).color(MUTED_COLOR) + RS.Muted}>{summary}</div>
             </div>;
         }
-        let filter = transcriptFilter.get().trim().toLowerCase();
-        let shown = filter ? lines.filter(line => line.text.toLowerCase().includes(filter)) : lines;
+        let rawFilter = transcriptFilter.get();
+        let filter = rawFilter.trim();
+        let filterObj = { value: rawFilter };
+        let shown = filter ? lines.filter(line => matchFilter(filterObj, line.text)) : lines;
         return <div className={css.vbox(8).fillWidth}>
             <div className={css.fontSize(11).color(MUTED_COLOR) + RS.Muted}>{summary}</div>
             <Input
