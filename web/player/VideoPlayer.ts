@@ -36,6 +36,7 @@ import { AudioPlayback, ensureAudioContextRunning } from "./AudioPlayback";
 import { DtsAudioSink, looksLikeDtsCore } from "./DtsAudioSink";
 import { startAudioWorkerJob } from "./AudioWorkerClient";
 import { ensureMp4vDecoder } from "./Mp4vDecoder";
+import { isDecoderReclaimedError } from "./decoderReclaim";
 import { logIfSlow } from "./waitLogger";
 import { playElapsed } from "./playTiming";
 import { MediaFile, softwareDecode, DEFAULT_HDR_EXPOSURE, MAX_PLAYER_VOLUME } from "../appState";
@@ -587,7 +588,17 @@ export class VideoPlayer {
         }
     }
 
+    private async waitThenResumeAfterReclaim(positionSec: number): Promise<void> {
+        log(`browser reclaimed the idle video decoder at ${positionSec.toFixed(2)}s (paused=${this.paused}) — a new one starts there on play or seek`);
+        while (this.paused && !this.cancelled && this.pendingSeekSec === undefined) {
+            await new Promise(r => setTimeout(r, 50));
+        }
+        if (this.cancelled || this.pendingSeekSec !== undefined) return;
+        this.pendingSeekSec = positionSec;
+    }
+
     private async iterateVideoFrom(startSec: number): Promise<void> {
+      let lastRenderedSec: number | undefined;
       try {
         const renderer = this.renderer!;
         const sink = this.videoSink!;
@@ -697,6 +708,7 @@ export class VideoPlayer {
             // ever one extra frame is held open.
             if (this.lastRenderedFrame) this.lastRenderedFrame.close();
             this.lastRenderedFrame = frame;
+            lastRenderedSec = sample.timestamp;
             sample.close();
             // The first frame of this iteration is on screen — let audio start.
             this.signalFirstVideoFrame();
@@ -745,6 +757,9 @@ export class VideoPlayer {
                 if (this.cancelled || this.pendingSeekSec !== undefined) return;
             }
         }
+      } catch (err) {
+        if (this.cancelled || lastRenderedSec === undefined || !isDecoderReclaimedError(err)) throw err;
+        await this.waitThenResumeAfterReclaim(lastRenderedSec);
       } finally {
         // Always release the gate on exit (end/seek/cancel/error) so a video
         // iteration that produced no frame can't leave audio waiting forever.

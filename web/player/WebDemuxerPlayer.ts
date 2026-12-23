@@ -10,6 +10,7 @@
 import { PlayerStatus, PlayerListener } from "./VideoPlayer";
 import { MediaFile, MAX_PLAYER_VOLUME } from "../appState";
 import { playElapsed } from "./playTiming";
+import { isDecoderReclaimedError } from "./decoderReclaim";
 
 const WEB_DEMUXER_MODULE_URL = "https://esm.sh/web-demuxer@latest";
 const WEB_DEMUXER_WASM_URL = "https://cdn.jsdelivr.net/npm/web-demuxer@latest/dist/wasm-files/web-demuxer.wasm";
@@ -43,6 +44,9 @@ export class WebDemuxerPlayer {
     private cancelled = false;
     private demuxer: any | undefined;
     private decoder: VideoDecoder | undefined;
+    private decoderConfig: VideoDecoderConfig | undefined;
+    private decoderReclaimed = false;
+    private skipFramesBeforeUs = 0;
     private ctx: CanvasRenderingContext2D | null;
     private startWallClockMs: number | undefined;
     private firstFrameTimestampUs: number | undefined;
@@ -142,17 +146,13 @@ export class WebDemuxerPlayer {
                 codecString: decoderConfig.codec,
             });
 
-            this.decoder = new VideoDecoder({
-                output: f => this.onFrame(f),
-                error: e => {
-                    console.warn(`[webdemuxer] decoder error:`, e);
-                    this.update({ state: "error", error: e.message });
-                },
-            });
+            this.decoderConfig = decoderConfig;
+            this.decoderReclaimed = false;
+            this.skipFramesBeforeUs = 0;
             // Skip the isConfigSupported gate — its true/false answer hides
             // the actual error. Let VideoDecoder.configure() throw, that
             // exception has the real codec/parameter detail.
-            this.decoder.configure(decoderConfig);
+            this.decoder = this.createDecoder(decoderConfig);
 
             this.update({ state: "playing" });
             this.startWallClockMs = performance.now();
@@ -162,6 +162,23 @@ export class WebDemuxerPlayer {
             console.warn(`[webdemuxer] open failed:`, err);
             this.update({ state: "error", error: (err as Error).message });
         }
+    }
+
+    private createDecoder(config: VideoDecoderConfig): VideoDecoder {
+        const decoder = new VideoDecoder({
+            output: f => this.onFrame(f),
+            error: e => {
+                if (isDecoderReclaimedError(e)) {
+                    console.log(`[webdemuxer] browser reclaimed the idle video decoder at ${this.getCurrentTimeSec().toFixed(2)}s (paused=${this.status.paused}) — a new one starts there on play`);
+                    this.decoderReclaimed = true;
+                    return;
+                }
+                console.warn(`[webdemuxer] decoder error:`, e);
+                this.update({ state: "error", error: e.message });
+            },
+        });
+        decoder.configure(config);
+        return decoder;
     }
 
     private async pumpPackets(startSec: number) {
@@ -178,9 +195,18 @@ export class WebDemuxerPlayer {
                     // Cooperative pause — wait briefly and re-check. We've
                     // already pulled this chunk, so push it through the
                     // decoder before pausing so we don't drop it.
-                    this.decoder.decode(value);
+                    if (!this.decoderReclaimed) this.decoder.decode(value);
                     while (this.status.paused && !this.cancelled) {
                         await new Promise(r => setTimeout(r, 50));
+                    }
+                    if (this.decoderReclaimed && !this.cancelled && this.decoderConfig) {
+                        await reader.cancel();
+                        const resumeSec = this.getCurrentTimeSec();
+                        this.decoderReclaimed = false;
+                        this.skipFramesBeforeUs = resumeSec * 1_000_000;
+                        this.decoder = this.createDecoder(this.decoderConfig);
+                        void this.pumpPackets(resumeSec);
+                        return;
                     }
                     continue;
                 }
@@ -197,7 +223,7 @@ export class WebDemuxerPlayer {
     }
 
     private onFrame(frame: VideoFrame) {
-        if (!this.ctx || this.cancelled) {
+        if (!this.ctx || this.cancelled || frame.timestamp < this.skipFramesBeforeUs) {
             frame.close();
             return;
         }
