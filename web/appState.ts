@@ -654,7 +654,7 @@ export const accurateThumbnails = observable.box<boolean>(readAccurateThumbnails
 // limiter and trades dynamic range for loudness instead: peaks are held down
 // while everything quieter rides up, which is what actually makes muttered
 // dialogue audible. See AudioPlayback.setVolume.
-export const MAX_PLAYER_VOLUME = 2;
+export const MAX_PLAYER_VOLUME = 5;
 const PLAYER_VOLUME_KEY = "vidgrid.playerVolume";
 function readPlayerVolume(): number {
     if (typeof localStorage === "undefined") return 1;

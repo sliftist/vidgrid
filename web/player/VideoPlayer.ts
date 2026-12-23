@@ -32,7 +32,7 @@ interface FrameRenderer {
     onDeviceLost?: (message: string) => void;
 }
 import { ensureAc3Decoder } from "./AudioCodecLoader";
-import { AudioPlayback, ensureAudioContextRunning } from "./AudioPlayback";
+import { AudioPlayback, ensureAudioContextRunning, volumeToGain } from "./AudioPlayback";
 import { DtsAudioSink, looksLikeDtsCore } from "./DtsAudioSink";
 import { startAudioWorkerJob } from "./AudioWorkerClient";
 import { ensureMp4vDecoder } from "./Mp4vDecoder";
@@ -395,6 +395,7 @@ export class VideoPlayer {
                 ? new DtsAudioSink(this.audioTrack)
                 : new AudioSampleSink(this.audioTrack);
             this.audioPlayback = new AudioPlayback();
+            this.audioPlayback.setVolume(volumeToGain(this.status.volume));
         }
 
         // If there's audio but the browser won't let the AudioContext start
@@ -782,7 +783,7 @@ export class VideoPlayer {
         // gain applied is squared so the lower half of the range gets finer,
         // more useful control (0.5→0.25, 0.8→0.64). Above 1 the same curve
         // keeps going (1.5→2.25) and AudioPlayback limits the result.
-        if (this.audioPlayback) this.audioPlayback.setVolume(clamped * clamped);
+        if (this.audioPlayback) this.audioPlayback.setVolume(volumeToGain(clamped));
         this.update({ volume: clamped });
     }
 

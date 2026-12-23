@@ -3,7 +3,16 @@ import { MediaFile, MAX_PLAYER_VOLUME } from "../appState";
 import { disposeFileURL } from "sliftutils/storage/FileFolderAPI";
 import { TvHackAudio } from "./TvHackAudio";
 import { playElapsed } from "./playTiming";
-import { primeAudioContext, ensureAudioContextRunning, createBoostLimiter } from "./AudioPlayback";
+import { primeAudioContext, ensureAudioContextRunning, createBoostLimiter, BoostLimiter, GAIN_SMOOTH_SEC, volumeToGain } from "./AudioPlayback";
+
+interface ElementBoostChain {
+    gain: GainNode;
+    limiter: BoostLimiter;
+    routed: boolean | undefined;
+}
+
+const elementBoostChains = new WeakMap<HTMLVideoElement, ElementBoostChain>();
+const boostUnavailableElements = new WeakSet<HTMLVideoElement>();
 
 export type PlayerListener = (s: PlayerStatus) => void;
 
@@ -169,7 +178,10 @@ export class NativeVideoPlayer {
                 getVideoTimeSec: () => this.video.currentTime,
                 isVideoPaused: () => this.video.paused,
             });
+            this.tvAudio.setVolume(volumeToGain(this.reportedVolume));
             void this.tvAudio.start(file).catch(err => log("tv-hack audio failed:", err));
+        } else if (elementBoostChains.has(this.video)) {
+            void ensureAudioContextRunning();
         }
         try {
             await this.video.play();
@@ -194,6 +206,9 @@ export class NativeVideoPlayer {
 
     togglePause(): void {
         if (this.video.paused) {
+            if (!this.selfAudio && elementBoostChains.has(this.video)) {
+                void ensureAudioContextRunning();
+            }
             void this.video.play().catch(err => log("play failed:", err));
         } else {
             this.video.pause();
@@ -211,47 +226,47 @@ export class NativeVideoPlayer {
     // the element's audio goes through the graph from then on. The limiter
     // itself is still only patched in while actually boosting, so dropping back
     // to 100% sounds like it always did.
-    private boostGain: GainNode | undefined;
-    private boostLimiter: DynamicsCompressorNode | undefined;
-    private boostRouted: boolean | undefined;
-    private boostUnavailable = false;
-
-    private ensureBoostChain(): GainNode | undefined {
-        if (this.boostGain) return this.boostGain;
-        if (this.boostUnavailable) return undefined;
+    private ensureBoostChain(): ElementBoostChain | undefined {
+        const existing = elementBoostChains.get(this.video);
+        if (existing) return existing;
+        if (boostUnavailableElements.has(this.video)) return undefined;
         try {
             const ctx = primeAudioContext();
             const source = ctx.createMediaElementSource(this.video);
             const gain = ctx.createGain();
             source.connect(gain);
-            this.boostGain = gain;
-            this.boostLimiter = createBoostLimiter(ctx);
+            const chain: ElementBoostChain = {
+                gain,
+                limiter: createBoostLimiter(ctx),
+                routed: undefined,
+            };
+            elementBoostChains.set(this.video, chain);
             // Routed through WebAudio now, so a suspended context would mean
             // silence rather than just a missing boost.
             void ensureAudioContextRunning();
             log(`routed element audio through WebAudio for >100% volume`);
-            return gain;
+            return chain;
         } catch (err) {
             // Leave the element driving the speakers directly — a capped volume
             // beats silencing playback.
-            this.boostUnavailable = true;
-            log(`volume boost unavailable: ${(err as Error).message}`);
+            boostUnavailableElements.add(this.video);
+            log(`volume boost unavailable:`, (err as Error).stack ?? err);
             return undefined;
         }
     }
 
-    private routeBoost(gain: GainNode, boosted: boolean): void {
-        if (this.boostRouted === boosted) return;
-        const ctx = gain.context;
-        gain.disconnect();
-        if (boosted && this.boostLimiter) {
-            gain.connect(this.boostLimiter);
-            this.boostLimiter.connect(ctx.destination);
+    private routeBoost(chain: ElementBoostChain, boosted: boolean): void {
+        if (chain.routed === boosted) return;
+        const ctx = chain.gain.context;
+        chain.gain.disconnect();
+        if (boosted) {
+            chain.gain.connect(chain.limiter.input);
+            chain.limiter.connect(ctx.destination);
         } else {
-            this.boostLimiter?.disconnect();
-            gain.connect(ctx.destination);
+            chain.limiter.disconnect();
+            chain.gain.connect(ctx.destination);
         }
-        this.boostRouted = boosted;
+        chain.routed = boosted;
     }
 
     setVolume(v: number): void {
@@ -259,29 +274,37 @@ export class NativeVideoPlayer {
         // Apply gain squared so the slider's lower half has finer control
         // (0.5→0.25, 0.8→0.64). The slider value stays linear — status
         // reports the inverse of this squaring.
-        const gain = clamped * clamped;
-        // In tv-hack mode the element is muted, so route output volume to our
-        // own audio pipeline. volumechange still fires and propagates status.
-        if (this.tvAudio) {
+        const gain = volumeToGain(clamped);
+        this.reportedVolume = clamped;
+        if (this.selfAudio) {
+            const existing = elementBoostChains.get(this.video);
+            if (existing) {
+                this.routeBoost(existing, false);
+                existing.gain.gain.setTargetAtTime(1, existing.gain.context.currentTime, GAIN_SMOOTH_SEC);
+            }
             this.video.volume = Math.min(1, gain);
-            this.tvAudio.setVolume(gain);
-            this.reportedVolume = clamped;
+            this.tvAudio?.setVolume(gain);
+            this.update({ volume: clamped });
             return;
         }
         // Everything up to unity still rides the element's own volume, so the
         // common case never touches WebAudio at all.
         this.video.volume = Math.min(1, gain);
         if (gain > 1) {
-            const boostGain = this.ensureBoostChain();
-            if (boostGain) {
-                this.routeBoost(boostGain, true);
-                boostGain.gain.setTargetAtTime(gain, boostGain.context.currentTime, 0.01);
+            const chain = this.ensureBoostChain();
+            if (chain) {
+                void ensureAudioContextRunning();
+                this.routeBoost(chain, true);
+                chain.gain.gain.setTargetAtTime(gain, chain.gain.context.currentTime, GAIN_SMOOTH_SEC);
             }
-        } else if (this.boostGain) {
-            this.routeBoost(this.boostGain, false);
-            this.boostGain.gain.setTargetAtTime(1, this.boostGain.context.currentTime, 0.01);
+        } else {
+            const existing = elementBoostChains.get(this.video);
+            if (existing) {
+                this.routeBoost(existing, false);
+                existing.gain.gain.setTargetAtTime(1, existing.gain.context.currentTime, GAIN_SMOOTH_SEC);
+            }
         }
-        this.reportedVolume = clamped;
+        this.update({ volume: clamped });
     }
 
     // The element can only report its own capped volume, so the boosted value is

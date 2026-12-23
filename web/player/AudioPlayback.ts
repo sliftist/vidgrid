@@ -1,6 +1,7 @@
 // DO NOT USE DYNAMIC IMPORTS FOR THIS OR ANY IMPORT. The concrete browser
 // bundle is imported directly because the package's node build doesn't bundle.
 import { AudioSample } from "mediabunny/dist/bundles/mediabunny.cjs";
+import { MAX_PLAYER_VOLUME } from "../appState";
 import { playElapsed } from "./playTiming";
 
 // Schedules decoded AudioSamples on a WebAudio AudioContext. One short
@@ -124,36 +125,82 @@ export async function ensureAudioContextRunning(): Promise<boolean> {
 // Only inserted into the graph while boosting. A DynamicsCompressorNode adds a
 // few ms of latency, and audio is the master clock for A/V sync, so the normal
 // (<= 100%) path stays exactly as it was.
-// Measured against a full-scale source at the maximum 4x gain: these keep the
-// output peak at about -0.2 dBFS (no DAC clipping) while giving quiet material
-// the full boost. A lower threshold with a wider knee beat a higher one on both
-// counts — it starts limiting earlier but more gently, so it ends up louder.
-const LIMITER_THRESHOLD_DB = -4;
-const LIMITER_KNEE_DB = 4;
+const LIMITER_THRESHOLD_DB = -6;
+const LIMITER_KNEE_DB = 6;
 const LIMITER_RATIO = 20;
-const LIMITER_ATTACK_SEC = 0.003;
+const LIMITER_ATTACK_SEC = 0.001;
 const LIMITER_RELEASE_SEC = 0.25;
+const SOFT_CLIP_HEADROOM = 4;
+const SOFT_CLIP_KNEE = 0.9;
+const SOFT_CLIP_CEILING = 0.99;
+const SOFT_CLIP_SAMPLES = 8193;
+export const GAIN_SMOOTH_SEC = 0.01;
+const MAX_GAIN = MAX_PLAYER_VOLUME * MAX_PLAYER_VOLUME;
 
-// Hard ceiling on linear gain, independent of the UI's own cap — the volume
-// here is already squared (see the callers), so this is the end of the chain.
-const MAX_GAIN = 4;
+export function volumeToGain(volume: number): number {
+    return volume * volume;
+}
+
+export interface BoostLimiter {
+    readonly input: AudioNode;
+    connect(destination: AudioNode): void;
+    disconnect(): void;
+}
+
+let softClipCurve: Float32Array | undefined;
+
+function getSoftClipCurve(): Float32Array {
+    if (softClipCurve) return softClipCurve;
+    const curve = new Float32Array(SOFT_CLIP_SAMPLES);
+    const span = SOFT_CLIP_CEILING - SOFT_CLIP_KNEE;
+    for (let i = 0; i < SOFT_CLIP_SAMPLES; i++) {
+        const u = (2 * i) / (SOFT_CLIP_SAMPLES - 1) - 1;
+        const x = u * SOFT_CLIP_HEADROOM;
+        const abs = Math.abs(x);
+        if (abs <= SOFT_CLIP_KNEE) {
+            curve[i] = x;
+        } else {
+            curve[i] = Math.sign(x) * (SOFT_CLIP_KNEE + span * Math.tanh((abs - SOFT_CLIP_KNEE) / span));
+        }
+    }
+    softClipCurve = curve;
+    return curve;
+}
 
 // Shared so every engine that boosts sounds the same, however its audio reaches
 // the context (decoded buffers here, an <video> element in NativeVideoPlayer).
-export function createBoostLimiter(ctx: AudioContext): DynamicsCompressorNode {
-    const limiter = ctx.createDynamicsCompressor();
-    limiter.threshold.value = LIMITER_THRESHOLD_DB;
-    limiter.knee.value = LIMITER_KNEE_DB;
-    limiter.ratio.value = LIMITER_RATIO;
-    limiter.attack.value = LIMITER_ATTACK_SEC;
-    limiter.release.value = LIMITER_RELEASE_SEC;
-    return limiter;
+export function createBoostLimiter(ctx: AudioContext): BoostLimiter {
+    const compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = LIMITER_THRESHOLD_DB;
+    compressor.knee.value = LIMITER_KNEE_DB;
+    compressor.ratio.value = LIMITER_RATIO;
+    compressor.attack.value = LIMITER_ATTACK_SEC;
+    compressor.release.value = LIMITER_RELEASE_SEC;
+
+    const headroom = ctx.createGain();
+    headroom.gain.value = 1 / SOFT_CLIP_HEADROOM;
+
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = getSoftClipCurve();
+
+    compressor.connect(headroom);
+    headroom.connect(shaper);
+
+    return {
+        input: compressor,
+        connect(destination: AudioNode): void {
+            shaper.connect(destination);
+        },
+        disconnect(): void {
+            shaper.disconnect();
+        },
+    };
 }
 
 export class AudioPlayback {
     private ctx: AudioContext | undefined;
     private gain: GainNode | undefined;
-    private limiter: DynamicsCompressorNode | undefined;
+    private limiter: BoostLimiter | undefined;
     // undefined until the output is first connected, so the initial wiring
     // always applies rather than being skipped as a no-op change.
     private outputBoosted: boolean | undefined;
@@ -210,7 +257,7 @@ export class AudioPlayback {
         this.gain.disconnect();
         if (boosted) {
             if (!this.limiter) this.limiter = createBoostLimiter(this.ctx);
-            this.gain.connect(this.limiter);
+            this.gain.connect(this.limiter.input);
             this.limiter.connect(this.ctx.destination);
         } else {
             this.limiter?.disconnect();
@@ -227,7 +274,7 @@ export class AudioPlayback {
             this.routeOutput(clamped > 1);
             // setTargetAtTime gives a tiny smoothing so a step change doesn't
             // click. Time constant of ~10ms is inaudibly fast.
-            this.gain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.01);
+            this.gain.gain.setTargetAtTime(clamped, this.ctx.currentTime, GAIN_SMOOTH_SEC);
         }
     }
 
